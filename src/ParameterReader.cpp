@@ -1,11 +1,13 @@
 /***********************************************************************
-See ParameterReader.h for brief description and change log.
+See ParameterReader.h for the public parameter interface.
 09-09-2011 Zhi Qiu
 Ver 1.02
 ***********************************************************************/
 
 #include <iostream>
 #include <fstream>
+#include <cerrno>
+#include <cmath>
 #include "stdlib.h"
 
 #include "Arsenal.h"
@@ -43,7 +45,7 @@ string ParameterReader::removeComments(string str, string commentSymbol)
 //----------------------------------------------------------------------
 void ParameterReader::phraseEquationWithoutComments(string equation)
 /*
-  Phrase an equation like "x=1", and store the result into "names" and "values". The equation is first separated according to the equal sign, then the left and right hand side will be trimmed, after that the right hand side will be converted to double type number.
+  Parse an assignment like "x=1" and store its name and finite numeric value.
 */
 {
   if (trim(equation).compare("")==0) return;
@@ -55,7 +57,19 @@ void ParameterReader::phraseEquationWithoutComments(string equation)
   }
   string LHS (equation.begin(), equation.begin()+symbolPos);
   string RHS (equation.begin()+symbolPos+1, equation.end());
-  setVal(LHS, stringToDouble(trim(RHS)));
+  const auto first=RHS.find_first_not_of(" \t\r\n");
+  const auto last=RHS.find_last_not_of(" \t\r\n");
+  const string token=(first==string::npos) ? string() : RHS.substr(first,last-first+1);
+  char *end=nullptr;
+  errno=0;
+  const double value=std::strtod(token.c_str(),&end);
+  if (trim(LHS).empty() || token.empty() || end==token.c_str()
+      || static_cast<size_t>(end-token.c_str())!=token.size()
+      || errno==ERANGE || !std::isfinite(value)) {
+    std::cerr << "[parameters]: invalid numeric value for " << trim(LHS) << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  setVal(LHS,value);
 }
 
 
@@ -149,6 +163,7 @@ double ParameterReader::getVal(string name)
   Get the value for the parameter with "name".
 */
 {
+  requested_.insert(toLower(trim(name)));
   long idx = find(name);
   if (idx!=-1)
     return (*values)[idx];
@@ -162,16 +177,37 @@ double ParameterReader::getVal(string name)
 
 //----------------------------------------------------------------------
 double ParameterReader::getVal(string name, double value) {
+    requested_.insert(toLower(trim(name)));
     long idx = find(name);
     if (idx!=-1) {
         return (*values)[idx];
     } else {
-        cout << "ParameterReader::getVal error: parameter with name "
-             << name << " not found. Using the default value: "
+        cout << "[parameters]: " << name << " not set; using the default value "
              << value << endl;
         return(value);
     }
     return(value);
+}
+
+
+//----------------------------------------------------------------------
+namespace {
+int checked_switch(const string &name, double value) {
+  if (value != 0.0 && value != 1.0) {
+    std::cerr << "[parameters]: " << name << " must be 0 or 1; got "
+              << value << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  return static_cast<int>(value);
+}
+}  // namespace
+
+int ParameterReader::getSwitch(string name) {
+  return checked_switch(name, getVal(name));
+}
+
+int ParameterReader::getSwitch(string name, int default_value) {
+  return checked_switch(name, getVal(name, default_value));
 }
 
 
@@ -184,4 +220,31 @@ void ParameterReader::echo()
   if (signed(names->size())==0) return;
   for (unsigned long ii=0; ii<names->size(); ii++) cout << (*names)[ii] << "=" << (*values)[ii] << "  ";
   cout << endl;
+}
+
+
+//----------------------------------------------------------------------
+vector<string> ParameterReader::unusedNames(const vector<string> &accepted) const
+{
+  vector<string> unused;
+  for (const string &name : *names) {
+    if (requested_.count(name)) continue;
+    bool ignored=false;
+    for (const string &item : accepted) ignored = ignored || (item==name);
+    if (!ignored) unused.push_back(name);
+  }
+  return unused;
+}
+
+
+//----------------------------------------------------------------------
+size_t ParameterReader::warnUnused(const vector<string> &accepted) const
+{
+  const vector<string> unused=unusedNames(accepted);
+  for (const string &name : unused) {
+    std::cerr << "[parameters]: warning: parameter '" << name
+              << "' is not used by this executable (check the spelling)"
+              << std::endl;
+  }
+  return unused.size();
 }

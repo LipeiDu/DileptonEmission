@@ -15,6 +15,7 @@
 #include <vector>
 #include <string>
 #include <limits>  // Needed for std::numeric_limits
+#include <new>
 
 #include "data_struct.h"
 #include "Hydroinfo_MUSIC.h"
@@ -630,11 +631,34 @@ void Hydroinfo_MUSIC::readHydroData(int whichHydro, int nskip_tau_in) {
         }
 
         float header[16];
-        int status = std::fread(&header, sizeof(float), 16, fin);
-        if (status == 0) {
+        std::size_t status = std::fread(header, sizeof(float), 16, fin);
+        if (status != 16) {
             cerr << "[Hydroinfo_MUSIC::readHydroData]: ERROR: "
-                 << "Can not read the evolution file header" << endl;
+                 << "Can not read the complete evolution file header" << endl;
+            std::fclose(fin);
             exit(1);
+        }
+
+        const auto fail_format = [fin, &evolution_name](const string &reason) {
+            cerr << "[Hydroinfo_MUSIC::readHydroData]: ERROR: "
+                 << evolution_name << ": " << reason << endl;
+            std::fclose(fin);
+            exit(1);
+        };
+
+        const int flag_indices[] = {11, 12, 13, 14};
+        for (const int idx : flag_indices) {
+            if (header[idx] != 0.0f && header[idx] != 1.0f) {
+                fail_format("optional-field flags must be either 0 or 1");
+            }
+        }
+        if (!std::isfinite(header[0]) || !std::isfinite(header[1])
+            || !std::isfinite(header[2]) || !std::isfinite(header[3])
+            || !std::isfinite(header[8]) || !std::isfinite(header[9])
+            || !std::isfinite(header[15]) || header[1] <= 0.0f
+            || header[2] <= 0.0f || header[3] <= 0.0f
+            || header[8] <= 0.0f || header[9] <= 0.0f) {
+            fail_format("invalid grid dimensions or spacings in header");
         }
 
         hydroTau0 = header[0];
@@ -650,8 +674,14 @@ void Hydroinfo_MUSIC::readHydroData(int whichHydro, int nskip_tau_in) {
         turn_on_bulk = static_cast<int>(header[13]);
         turn_on_diff = static_cast<int>(header[14]);
         const int nVar_per_cell = static_cast<int>(header[15]);
+        const int expected_nVar = (11 + 2*turn_on_rhob + 5*turn_on_shear
+                                   + turn_on_bulk + 3*turn_on_diff);
+        if (header[15] != static_cast<float>(nVar_per_cell)
+            || nVar_per_cell != expected_nVar) {
+            fail_format("cell-record length does not match optional-field flags");
+        }
 
-        float cell_info[nVar_per_cell];
+        std::vector<float> cell_info(static_cast<std::size_t>(nVar_per_cell));
 
         int itau_max = 0;
         fluidCell_3D_ideal zeroCell;
@@ -669,12 +699,16 @@ void Hydroinfo_MUSIC::readHydroData(int whichHydro, int nskip_tau_in) {
         int ik = 0;
         while (true) {
             status = 0;
-            status = std::fread(&cell_info, sizeof(float), nVar_per_cell, fin);
-            if (status == 0) break;
-            if (status != nVar_per_cell) {
-                cerr << "[Hydroinfo_MUSIC::readHydroData]: ERROR: "
-                     << "the evolution file format is not correct" << endl;
-                exit(1);
+            status = std::fread(cell_info.data(), sizeof(float),
+                                static_cast<std::size_t>(nVar_per_cell), fin);
+            if (status == 0) {
+                if (std::ferror(fin)) {
+                    fail_format("I/O error while reading cell records");
+                }
+                break;
+            }
+            if (status != static_cast<std::size_t>(nVar_per_cell)) {
+                fail_format("truncated cell record");
             }
 
             if (itau_max < static_cast<int>(cell_info[0]))
@@ -694,6 +728,9 @@ void Hydroinfo_MUSIC::readHydroData(int whichHydro, int nskip_tau_in) {
             ik++;
             if (ik%50000 == 0)
                 cout << "o" << flush;
+        }
+        if (ik == 0) {
+            fail_format("evolution file contains no cell records");
         }
         cout << endl;
         std::fclose(fin);
@@ -727,11 +764,43 @@ void Hydroinfo_MUSIC::readHydroData(int whichHydro, int nskip_tau_in) {
         }
 
         float header[16];
-        int status = std::fread(&header, sizeof(float), 16, fin);
-        if (status == 0) {
+        std::size_t status = std::fread(header, 1, sizeof(header), fin);
+        if (status != sizeof(header)) {
             cerr << "[Hydroinfo_MUSIC::readHydroData]: ERROR: "
-                 << "Can not read the evolution file header" << endl;
+                 << "Can not read the complete evolution file header" << endl;
+            if (fin) std::fclose(fin);
             exit(1);
+        }
+
+        const auto fail_format = [&fin, &evolution_name](const string &reason) {
+            cerr << "[Hydroinfo_MUSIC::readHydroData]: ERROR: "
+                 << evolution_name << ": " << reason << endl;
+            if (fin) std::fclose(fin);
+            exit(1);
+        };
+
+        for (float value:header) {
+            if (!std::isfinite(value)) fail_format("nonfinite value in evolution header");
+        }
+        for (const int index:{2,8}) {
+            const double value=header[index];
+            if (value<=0.0 || value>std::numeric_limits<int>::max() || std::floor(value)!=value)
+                fail_format("grid dimensions must be positive representable integers");
+        }
+        if (header[0]<0.0f) fail_format("initial proper time must be nonnegative");
+        const int flag_indices[] = {11, 12, 13, 14};
+        for (const int idx : flag_indices) {
+            if (header[idx] != 0.0f && header[idx] != 1.0f) {
+                fail_format("optional-field flags must be either 0 or 1");
+            }
+        }
+        if (!std::isfinite(header[0]) || !std::isfinite(header[1])
+            || !std::isfinite(header[2]) || !std::isfinite(header[3])
+            || !std::isfinite(header[8]) || !std::isfinite(header[9])
+            || !std::isfinite(header[15]) || header[1] <= 0.0f
+            || header[2] <= 0.0f || header[3] <= 0.0f
+            || header[8] <= 0.0f || header[9] <= 0.0f) {
+            fail_format("invalid grid dimensions or spacings in header");
         }
 
         hydroTau0 = header[0];
@@ -751,13 +820,19 @@ void Hydroinfo_MUSIC::readHydroData(int whichHydro, int nskip_tau_in) {
         turn_on_shear = static_cast<int>(header[12]);
         turn_on_bulk = static_cast<int>(header[13]);
         turn_on_diff = static_cast<int>(header[14]);
-        const int nVar_per_cell = static_cast<int>(header[15]);
+        const int expected_nVar = (11 + 2*turn_on_rhob + 5*turn_on_shear
+                                   + turn_on_bulk + 3*turn_on_diff);
+        if (header[15] != static_cast<float>(expected_nVar)) {
+            fail_format("cell-record length does not match optional-field flags");
+        }
+
+        const int nVar_per_cell=expected_nVar;
 
         // initialize the max and min temperatures
         hydroTmin = std::numeric_limits<float>::max();
         hydroTmax = 0.0;
 
-        float cell_info[nVar_per_cell];
+        std::vector<float> cell_info(static_cast<std::size_t>(nVar_per_cell));
 
         int itau_max = 0;
         fluidCell_3D_new zeroCell;
@@ -787,14 +862,28 @@ void Hydroinfo_MUSIC::readHydroData(int whichHydro, int nskip_tau_in) {
         int ik = 0;
         while (true) {
             status = 0;
-            status = std::fread(&cell_info, sizeof(float), nVar_per_cell, fin);
-            if (status == 0) break;
-            if (status != nVar_per_cell) {
-                cerr << "[Hydroinfo_MUSIC::readHydroData]: ERROR: "
-                     << "the evolution file format is not correct" << endl;
-                exit(1);
+            status = std::fread(cell_info.data(), 1,
+                                static_cast<std::size_t>(nVar_per_cell)*sizeof(float), fin);
+            if (status == 0) {
+                if (std::ferror(fin)) {
+                    fail_format("I/O error while reading cell records");
+                }
+                break;
+            }
+            if (status != static_cast<std::size_t>(nVar_per_cell)*sizeof(float)) {
+                fail_format("truncated cell record");
             }
 
+            for (float value:cell_info) {
+                if (!std::isfinite(value)) fail_format("nonfinite value in cell record "+std::to_string(ik+1));
+            }
+            const int bounds[]={std::numeric_limits<int>::max(),ixmax,ixmax,ietamax};
+            for (int index=0;index<4;++index) {
+                const double value=cell_info[index];
+                if (value<0.0 || value>=bounds[index] || std::floor(value)!=value)
+                    fail_format("invalid cell index in record "+std::to_string(ik+1));
+            }
+            if (cell_info[6]<0.0f) fail_format("negative cell temperature");
             if (itau_max < static_cast<int>(cell_info[0]))
                 itau_max = static_cast<int>(cell_info[0]);
             fluidCell_3D_new newCell;
@@ -854,16 +943,27 @@ void Hydroinfo_MUSIC::readHydroData(int whichHydro, int nskip_tau_in) {
             if (ik%50000 == 0)
                 cout << "o" << flush;
         }
+        if (ik == 0) {
+            fail_format("evolution file contains no cell records");
+        }
         cout << endl;
         std::fclose(fin);
+        fin=nullptr;
         itaumax = itau_max;
         // create the index map
-        long long ncells = (itaumax + 1)*ixmax*ixmax*ietamax;
-        idx_map_.resize(ncells, 0);
+        std::size_t ncells=static_cast<std::size_t>(itaumax)+1;
+        for (int count:{ixmax,ixmax,ietamax}) {
+            if (ncells>idx_map_.max_size()/static_cast<std::size_t>(count))
+                fail_format("grid index space exceeds addressable capacity");
+            ncells*=static_cast<std::size_t>(count);
+        }
+        try { idx_map_.resize(ncells,0); }
+        catch (const std::bad_alloc &) { fail_format("insufficient memory for grid index space"); }
+
         for (unsigned int i = 0; i < lattice_new_.size(); i++) {
             const auto cell_i = lattice_new_[i];
-            int cell_idx = (
-                (  (cell_i.itau*ietamax + cell_i.ieta)*ixmax
+            std::size_t cell_idx = (
+                (  (static_cast<std::size_t>(cell_i.itau)*ietamax + cell_i.ieta)*ixmax
                  + cell_i.iy)*ixmax + cell_i.ix);
             idx_map_[cell_idx] = i;
         }

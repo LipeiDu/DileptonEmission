@@ -146,7 +146,6 @@ double QGP_LO::rhoV(double omega,double k,double ksq, double T,double muB){
 
 double QGP_LO::rhoL(double o, double k, double K2, double T, double muB) { 
       // leading order result, see (2.4) of 1910.09567
-      // (mu dependence not actually published yet...)
 
     double T2 = (T*T);
     double mu = muB/3.;

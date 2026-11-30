@@ -16,7 +16,6 @@ class ThermalPhoton {
 
     int np, nphi, nrapidity;
     int norder;
-    int neta;
     int nm;
     std::string rate_path_;
 
@@ -37,6 +36,7 @@ class ThermalPhoton {
 
     double alpha_s;
     int use_running_coupling;
+    bool extrapolate_nlo_momentum_ = false;
 
     // photon emission rate
     std::unique_ptr<Table2D> Photonemission_eqrateTable_ptr;
@@ -190,9 +190,11 @@ class ThermalPhoton {
     void outputPhoton_Spectra_dTdtau(std::string path, double Tcut_high, double Tcut_low, double tau_cut_high, double tau_cut_low);
 
     struct Line { // prototype for interp. of F(x) ... 1-dimensional arg.
-        int nx;
-        double *x, *F;
-        double x_min, x_max;
+        int nx = 0;
+        double *x = nullptr;
+        double *F = nullptr;
+        double x_min = 0.0;
+        double x_max = 0.0;
         // arrays: x[nx], y[ny], z[nz], w[nw], matrix F[nx][ny][nz][nw]
         Line() = default;
         Line(std::vector<double> &_x, std::vector<double> &_F);
@@ -201,9 +203,25 @@ class ThermalPhoton {
     };
 
     struct Table {
-        int nx, ny, nz, nw;
-        double *x, *y, *z, *w, ****F;
-        double x_min, x_max, y_min, y_max, z_min, z_max, w_min, w_max;
+        int nx = 0;
+        int ny = 0;
+        int nz = 0;
+        int nw = 0;
+        double *x = nullptr;
+        double *y = nullptr;
+        double *z = nullptr;
+        double *w = nullptr;
+        double ****F = nullptr;
+        double x_min = 0.0;
+        double x_max = 0.0;
+        double y_min = 0.0;
+        double y_max = 0.0;
+        double z_min = 0.0;
+        double z_max = 0.0;
+        double w_min = 0.0;
+        double w_max = 0.0;
+        // Explicit opt-in: use the nearest momentum interval beyond its bounds.
+        bool extrapolate_momentum = false;
 
         Table() = default;
         Table(std::vector<double> &_x, std::vector<double> &_y, std::vector<double> &_z, std::vector<double> &_w, std::vector<double> &_F);

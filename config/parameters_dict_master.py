@@ -1,72 +1,49 @@
 #!/usr/bin/env python3
 """
-    This script contains all the default parameters in the code.
+    Generate a numeric DileptonEmission parameter file from optional overrides.
 """
 
 from os import path, makedirs
 import sys
-import shutil
 import argparse
 
-# control parameters
-control_dict = {
-    'walltime': "10:00:00",         # walltime to run
-    'n_threads': 10,                # number of threads
-    'n_memory_to_thread': 4,        # memory per thread
-}
-
 dilepton_dict = {
-    'hydro_flag': 2,                # read in mode for hydro medium
-                                    # 0: read in hdf5 file
-                                    # 1: read in binary file output from MUSIC
-                                    # 2: read in binary file output from new MUSIC (no grid)
-                                    # 3: read in binary file output from new MUSIC (on grid)
-    'hydro_nskip_tau': 1,           # read in hydro slice every hydro_nskip_tau 
-                                    # steps from the medium file
-                                    # (only works for hydro_flag = 1)
+    'hydro_flag': 2,                # must be 2: native-endian float32 MUSIC mode-12
+                                    # evolution in results/evolution_all_xyeta.dat
 
 
     ##### emission rate #####
 
     'dilepton_emission_rate': 2,    # 0: analytical emission rate; PRC. 93, 044902, 2016
                                     # 1: LO rate; (2.4) of 1910.09567
-                                    # 2: resummed NLO; from GJ, extrapolation will NOT work properly for large alpha_s, large muB, 
-                                    # or if q falls outside the grid! In these cases, just the boundary value is used.
+                                    # 2: resummed NLO table with LO/AMY/OPE continuations
+                                    #    (equilibrium only; see tests/README.md)
 
     'alpha_s': 0.3,                 # strong coupling, works for dilepton_emission_rate = 2
 
     'use_running_coupling': 0,      # if off, then use alpha_s given above, otherwise alpha_s(Q) runs
+    'nlo_momentum_extrapolation': 1, # 1: linear extrapolation beyond the k/T table
+                                     #    (setting used for the published spectra);
+                                     # 0: stop with a domain error outside the table
 
 
     ##### hydro profile #####
 
-    'Xmin': -15.0,                  # minimum points along x direction
-    'dx': 0.3,                      # lattice spacing along x direction
-    'Ymin': -15.0,                  # minimum points along y direction
-    'dy': 0.3,                      # lattice spacing along y direction
+    # The space-time grid comes from the MUSIC file.
+    'ETAmax': 2.0,                  # cells with |eta_s| > ETAmax are not considered
 
-    'neta': 10,                     # number of points in eta direction
-    'eta_i': 0.0,                   # beginning value of eta slice
-    'eta_f': 3.0,                   # end value of eta slice
-
-    'ETAmax': 2.0,                  # fluid cells outside this boundary are not considered
-
-    'T_sw_high': 0.140,             # high end of the switching temperature, above which is full QGP
-    'T_sw_low': 0.135,              # low end of the switching temperature
-    'T_dec': 0.105,                 # freeze out temperature (GeV), below which is out of interest
+    'T_dec': 0.105,                 # cells below this temperature (GeV) are skipped;
+                                    # cells emit above T_sw(muB) = 0.166 - 0.139 muB^2 - 0.053 muB^4
 
 
-    ##### hydro settings #####
+    ##### medium corrections #####
 
-    'HydroinfoVisflag': 1,          # determine whether to read in the viscous evolution information
-    'HydroinfoBuffersize': 500,     # set the buffer size for hydro evolution profile
+    'include_baryondiff_deltaf': 0, # baryon diffusion correction (LO rate, selector 1, only)
+    'include_shearvisc_deltaf': 0,  # shear viscous correction (LO rate, selector 1, only)
+    'turn_off_transverse_flow': 0,  # 1: ignore the cell flow velocity in the emission
+    'turn_on_muB': 1,               # 0: evaluate rates at muB = 0
 
-    'include_baryondiff_deltaf': 0, # switch to include baryon diffusion corrections
-    'include_shearvisc_deltaf': 0,  # switch to include shear viscous corrections
-    'turn_off_transverse_flow': 0,  # flag to turn off transverse flow in the photon calculation
-    'turn_on_muB': 1,               # flag to include muB dependence in photon rates
-
-    'test_code_flag': 0,            # flag to test the code with constant T, muB etc.
+    'test_code_flag': 0,            # 1: replace every cell by the constant test values below
     'T_test': 0.2,
     'muB_test': 0.3,
     'rhoB_eplusp_test': 2.0,
@@ -75,10 +52,10 @@ dilepton_dict = {
 
     ##### photon kinematics #####
 
-    'np': 20,                       # number of points for photon momentum
-    'nphi': 20,                     # number of points for angles of photons momenta
-    'nrapidity': 1,                 # number of points for photon rapidity, odd number
-    'nm': 3,                        # number of points for dilepton invariant mass
+    'np': 20,                       # Gauss-Legendre points in pT
+    'nphi': 20,                     # Gauss-Legendre points in azimuth
+    'nrapidity': 1,                 # observed-rapidity points; >1 averages over [y_i, y_f]
+    'nm': 3,                        # invariant-mass samples
 
     'photon_q_i': 0.001,            # the smallest photon momentum to be calculated
     'photon_q_f': 4.0,              # the largest photon momentum to be calculated
@@ -91,23 +68,14 @@ dilepton_dict = {
 
     'use_logarithmic_mass_grid': 1, # Choose between equal steps and logarithmically spaced mass grid
 
-    'norder': 3,                    # calculate photon vn to norder
+    'norder': 3,                    # harmonics n = 0 .. norder-1 are computed
 
     ##### differential setting #####
 
-    'differential_flag': 1,         # determine whether to output differential photon yield and vn
-                                    # 1: differential in T and tau
-                                    # 2: differential in x and tau
-                                    # 10: differeitial in all options above
-    'tau_start': 1.0,               # emission start time (fm)
-    'tau_end': 13.0,                # emission end time (fm)
-    'n_tau_cut': 50,                # number of points in tau (range of tau is specified by tau_start and tau_end)
-    'T_cuthigh': 0.25,              # maximum allowed emission T (GeV)
-    'T_cutlow': 0.1,                # minimum allowed emission T (GeV)
-    'nTcut': 30,                    # number of points in T (range of T is specified by T_cuthigh and T_cutlow)
-    'dTau': 0.1,                    # lattice spacing along tau direction
-
-    'calHGIdFlag': 0,               # Flag to decide whether to calculate individual HG channels
+    'differential_flag': 0,         # 0: inclusive output only
+                                    # 1: also bin contributions in temperature and proper time
+    'n_tau_cut': 50,                # proper-time bins (bounds taken from the hydro file)
+    'nTcut': 30,                    # temperature bins (bounds taken from the hydro file)
 
 }
 

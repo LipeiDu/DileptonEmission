@@ -1,84 +1,66 @@
+"""Pack completed dilepton results into HDF5 before removing the text files."""
 
-from multiprocessing import Pool
-from subprocess import call
-from os import path, mkdir, remove, makedirs
-from glob import glob
+import argparse
+from pathlib import Path
 import sys
-import time
-import shutil
-import re
+from tempfile import TemporaryDirectory
+
 import h5py
 import numpy as np
-import fnmatch
 
-def check_an_event_is_good(event_folder, required_files_list):
-    """This function checks the given event contains all required files"""
-    event_file_list = glob(path.join(event_folder, "*"))
-    for pattern in required_files_list:
-        matching_files = glob(path.join(event_folder, pattern))
-        if not matching_files:
-            print("Event {} is bad, missing {} ...".format(
-                event_folder, pattern),
-                  flush=True)
-            return False
-    return True
 
 def zip_spvn_results_into_hdf5(final_results_folder, event_id):
-    """This function combines all the spvn results into hdf5"""
-    results_name = "dilepton_results_{}".format(event_id)
+    results = Path(final_results_folder)
+    if not event_id or Path(event_id).name != event_id or event_id in {".", ".."}:
+        raise ValueError("event ID must be a single filename component")
 
-    required_files_list = [
-        'Total_dilepton_*.dat',
-        'QGP_*.dat'
-    ]
+    inclusive = sorted(p for p in results.glob("Total_dilepton_*.dat") if p.is_file())
+    if not inclusive:
+        print(f"No Total_dilepton_*.dat files in {results}", file=sys.stderr)
+        return False
+    decomposition = sorted(p for p in results.glob("QGP_*.dat") if p.is_file())
+    tables = inclusive + decomposition
 
-    status = check_an_event_is_good(final_results_folder, required_files_list)
+    name = f"dilepton_results_{event_id}"
+    archive = results / f"{name}.h5"
+    # Write on the same filesystem so the final rename is atomic. A failed
+    # conversion leaves both the originals and any previous archive in place.
+    with TemporaryDirectory(prefix=".dilepton-pack-", dir=results) as tmp:
+        pending = Path(tmp) / archive.name
+        with h5py.File(pending, "w") as h5:
+            group = h5.create_group(name)
+            for table in tables:
+                with table.open("r", encoding="utf-8") as stream:
+                    header = stream.readline()
+                    stream.seek(0)
+                    try:
+                        data = np.loadtxt(stream, ndmin=1)
+                    except ValueError as error:
+                        raise ValueError(f"{table}: {error}") from error
+                if data.size == 0:
+                    raise ValueError(f"{table}: no numeric data")
+                dataset = group.create_dataset(
+                    table.name, data=data, compression="gzip", compression_opts=9
+                )
+                if header.startswith("#"):
+                    dataset.attrs["header"] = np.bytes_(header.encode("utf-8"))
+        pending.replace(archive)
 
-    if status:
-        curr_time = time.asctime()
-        print("[{}] {} is good, converting results to hdf5".format(
-            curr_time, final_results_folder),
-              flush=True)
-
-        hf = h5py.File("{0}.h5".format(results_name), "w")
-        gtemp = hf.create_group("{0}".format(results_name))
-        file_list = glob(path.join(final_results_folder, "*"))
-
-        for file_path in file_list:
-            file_name = file_path.split("/")[-1]
-            
-            # Check if the file name matches any pattern in required_files_list
-            if any(fnmatch.fnmatch(file_name, pattern) for pattern in required_files_list):
-                dtemp = np.loadtxt(file_path)
-                h5data = gtemp.create_dataset("{0}".format(file_name),
-                                              data=dtemp,
-                                              compression="gzip",
-                                              compression_opts=9)
-                # save header
-                ftemp = open(file_path, "r")
-                header_text = str(ftemp.readline())
-                ftemp.close()
-                if header_text.startswith("#"):
-                    h5data.attrs.create("header", np.string_(header_text))
-
-                # Remove the original file
-                remove(file_path)
-
-        hf.close()
-        shutil.move("{}.h5".format(results_name), final_results_folder)
-
-    else:
-        print("{} is broken, skipped".format(final_results_folder), flush=True)
-    return (status)
+    for table in tables:
+        table.unlink()
+    print(f"Packed {len(tables)} tables into {archive}")
+    return True
 
 
 def main(event_id):
-    final_results_folder = "results"
-    zip_spvn_results_into_hdf5(final_results_folder, event_id)
+    try:
+        return 0 if zip_spvn_results_into_hdf5("results", event_id) else 1
+    except (OSError, ValueError) as error:
+        print(f"Result packing failed: {error}", file=sys.stderr)
+        return 1
 
-if __name__ == '__main__':
-    if len(sys.argv) != 2:
-        print("Usage: python script.py event_id")
-    else:
-        event_id = sys.argv[1]
-        main(event_id)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("event_id", help="identifier used in the archive filename")
+    sys.exit(main(parser.parse_args().event_id))

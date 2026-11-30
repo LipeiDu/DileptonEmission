@@ -34,6 +34,9 @@ std::string toLower(std::string str);
 std::string trim(std::string str);
 double stringToDouble(std::string str);
 
+// Close an output file and stop the run if it could not be opened or written.
+void finish_output(std::ofstream &stream, const std::string &path);
+
 double** createA2DMatrix(const int n1, const int n2, const double init);
 
 void deleteA2DMatrix(double **mat, const int n1);

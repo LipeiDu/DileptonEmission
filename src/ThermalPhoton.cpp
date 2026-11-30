@@ -1,12 +1,8 @@
-/////////////////////////////////////////////////////////////////////////
-//  To do in the future:
-//      change the integration routines into gaussian integration
-/////////////////////////////////////////////////////////////////////////
-
 #include <iostream>
 #include <sstream>
 #include <fstream>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <string>
 #include <fstream>
@@ -32,6 +28,7 @@ using ARSENAL::deleteA4DMatrix;
 using ARSENAL::deleteA5DMatrix;
 using ARSENAL::deleteA6DMatrix;
 using ARSENAL::logarithmic_mass_grid;
+using ARSENAL::finish_output;
 
 using PhysConsts::me;
 
@@ -41,12 +38,22 @@ ThermalPhoton::ThermalPhoton(std::shared_ptr<ParameterReader> paraRdr_in,
     paraRdr = paraRdr_in;
     emissionProcess_name = emissionProcess;
 
-    neta = paraRdr->getVal("neta");
-    nm = paraRdr->getVal("nm");
-    np = paraRdr->getVal("np");
-    nphi = paraRdr->getVal("nphi");
-    nrapidity = paraRdr->getVal("nrapidity");
-    norder = paraRdr->getVal("norder");
+    // Grid sizes are counts; reject values that would silently produce
+    // empty, truncated or undefined grids.
+    const auto grid_count = [this](const char *name, int minimum) {
+        const double value = paraRdr->getVal(name);
+        if (!(value >= minimum) || value > 1.0e8 || std::floor(value) != value) {
+            std::cerr << "[parameters]: " << name << " must be an integer >= "
+                      << minimum << std::endl;
+            std::exit(EXIT_FAILURE);
+        }
+        return static_cast<int>(value);
+    };
+    nm = grid_count("nm", 1);
+    np = grid_count("np", 1);
+    nphi = grid_count("nphi", 1);
+    nrapidity = grid_count("nrapidity", 1);
+    norder = grid_count("norder", 1);
     rate_path_ = "ph_rates/";
 
     bRateTable_    = false;
@@ -54,12 +61,19 @@ ThermalPhoton::ThermalPhoton(std::shared_ptr<ParameterReader> paraRdr_in,
     bBulkVisCorr_  = false;
     bDiffusionCorr_  = false;
 
-    turn_on_muB_ = static_cast<int>(paraRdr->getVal("turn_on_muB", 1));
-    include_diff_deltaf = paraRdr->getVal("include_baryondiff_deltaf");
-    include_visc_deltaf = paraRdr->getVal("include_shearvisc_deltaf");
+    turn_on_muB_ = paraRdr->getSwitch("turn_on_muB", 1);
+    include_diff_deltaf = paraRdr->getSwitch("include_baryondiff_deltaf");
+    include_visc_deltaf = paraRdr->getSwitch("include_shearvisc_deltaf");
 
     alpha_s = paraRdr->getVal("alpha_s");
-    use_running_coupling = paraRdr->getVal("use_running_coupling");
+    use_running_coupling = paraRdr->getSwitch("use_running_coupling");
+    const double momentum_policy = paraRdr->getVal("nlo_momentum_extrapolation", 0.0);
+    if (momentum_policy != 0.0 && momentum_policy != 1.0) {
+        std::cerr << "[NLO rate]: domain error: nlo_momentum_extrapolation must be 0 or 1"
+                  << std::endl;
+        std::exit(EXIT_FAILURE);
+    }
+    extrapolate_nlo_momentum_ = (momentum_policy == 1.0);
 
     // if muB is off, no need to include diffusion correction
     if(turn_on_muB_==0)
@@ -77,7 +91,20 @@ ThermalPhoton::ThermalPhoton(std::shared_ptr<ParameterReader> paraRdr_in,
     double m_f = paraRdr->getVal("dilepton_mass_f");
 
     // Choose between equal steps and logarithmically spaced mass grid
-    use_logarithmic_mass_grid =  paraRdr->getVal("use_logarithmic_mass_grid");
+    use_logarithmic_mass_grid = paraRdr->getSwitch("use_logarithmic_mass_grid");
+    if (p_i < 0.0 || m_i < 0.0 || !(p_f > p_i) || !(phi_f > phi_i)
+        || y_f < y_i || m_f < m_i
+        || (nrapidity > 1 && !(y_f > y_i))
+        || (nm > 1 && !(m_f > m_i))
+        || (use_logarithmic_mass_grid && !(m_i > 0.0))) {
+        std::cerr << "[parameters]: kinematic ranges require photon_q_f > photon_q_i >= 0, "
+                  << "photon_phi_q_f > photon_phi_q_i, photon_y_f >= photon_y_i "
+                  << "(> when nrapidity > 1), "
+                  << "dilepton_mass_f >= dilepton_mass_i >= 0 "
+                  << "(> between mass bounds when nm > 1), and "
+                  << "dilepton_mass_i > 0 for a logarithmic mass grid" << std::endl;
+        std::exit(EXIT_FAILURE);
+    }
 
     p = new double [np];
     p_weight = new double [np];
@@ -107,7 +134,11 @@ ThermalPhoton::ThermalPhoton(std::shared_ptr<ParameterReader> paraRdr_in,
     }
 
     // dilepton invariant mass
-    if (use_logarithmic_mass_grid) {
+    if (nm == 1) {
+        // A single mass sample sits at dilepton_mass_i.
+        M.assign(1, m_i);
+        dM = 0.0;
+    } else if (use_logarithmic_mass_grid) {
         M = logarithmic_mass_grid(m_i, m_f, nm);
     } else {
         M.resize(nm, 0);
@@ -151,9 +182,7 @@ ThermalPhoton::ThermalPhoton(std::shared_ptr<ParameterReader> paraRdr_in,
     // vn_cos_tot.resize(norder,0.);
     // vn_sin_tot.resize(norder,0.);
 
-    int differential_flag = paraRdr->getVal("differential_flag");
-
-    if (differential_flag == 1 or differential_flag > 10) {
+    if (paraRdr->getVal("differential_flag") == 1.0) {
         nTcut = paraRdr->getVal("nTcut");
         n_tau_cut = paraRdr->getVal("n_tau_cut");
 
@@ -241,8 +270,7 @@ ThermalPhoton::~ThermalPhoton() {
     // deleteA3DMatrix(vnypT_cos_tot, norder, np);
     // deleteA3DMatrix(vnypT_sin_tot, norder, np);
 
-    int differential_flag = paraRdr->getVal("differential_flag");
-    if (differential_flag == 1 or differential_flag > 10) {
+    if (paraRdr->getVal("differential_flag") == 1.0) {
         deleteA3DMatrix(dNdydTdtau_eq, nTcut, n_tau_cut);
         deleteA3DMatrix(dNdydTdtau_visc, nTcut, n_tau_cut);
         deleteA3DMatrix(dNdydTdtau_diff, nTcut, n_tau_cut);
@@ -319,6 +347,12 @@ void ThermalPhoton::readEmissionrateFromFile(bool bRateTable) {
   	// Update the tables
     grid_T = Table(a_list,B_list,M_list,k_list,rhoT_list);
     grid_L = Table(a_list,B_list,M_list,k_list,rhoL_list);
+    grid_T.extrapolate_momentum = extrapolate_nlo_momentum_;
+    grid_L.extrapolate_momentum = extrapolate_nlo_momentum_;
+    cout << "NLO momentum treatment: "
+         << (extrapolate_nlo_momentum_
+             ? "linear extrapolation using the nearest k/T interval"
+             : "reject requests outside the k/T table") << endl;
 
 	// print some details:
 	cout << "-> boundaries of the table ..."  << endl;
@@ -563,6 +597,8 @@ void ThermalPhoton::outputPhoton_Spectra_dTdtau(string path, double Tcut_high, d
             for (int m = 0; m < nm; m++) {
             	ofeq 	<< scientific << setw(18) << setprecision(8) 
                  		<< T_local << "   "  << tau_local << "   ";
+                ofvisc << scientific << setw(18) << setprecision(8)
+                       << T_local << "   " << tau_local << "   ";
 	            ofdiff 	<< scientific << setw(18) << setprecision(8) 
 	                   	<< T_local << "   "  << tau_local << "   ";
 	            oftot 	<< scientific << setw(18) << setprecision(8) 
@@ -581,10 +617,10 @@ void ThermalPhoton::outputPhoton_Spectra_dTdtau(string path, double Tcut_high, d
         }
     }
 
-    ofeq.close();
-    ofvisc.close();
-    ofdiff.close();
-    oftot.close();
+    finish_output(ofeq, filename_SpdTdtau_eq.str());
+    finish_output(ofvisc, filename_SpdTdtau_visc.str());
+    finish_output(ofdiff, filename_SpdTdtau_diff.str());
+    finish_output(oftot, filename_SpdTdtau_tot.str());
 
     // in temperature
     ostringstream filename_SpdT_eq;
@@ -630,10 +666,10 @@ void ThermalPhoton::outputPhoton_Spectra_dTdtau(string path, double Tcut_high, d
         }
     }
 
-    ofdTeq.close();
-    ofdTvisc.close();
-    ofdTdiff.close();
-    ofdTtot.close();
+    finish_output(ofdTeq, filename_SpdT_eq.str());
+    finish_output(ofdTvisc, filename_SpdT_visc.str());
+    finish_output(ofdTdiff, filename_SpdT_diff.str());
+    finish_output(ofdTtot, filename_SpdT_tot.str());
 
     // in proper time
     ostringstream filename_Spdtau_eq;
@@ -679,27 +715,30 @@ void ThermalPhoton::outputPhoton_Spectra_dTdtau(string path, double Tcut_high, d
         }
     }
 
-    ofdtaueq.close();
-    ofdtauvisc.close();
-    ofdtaudiff.close();
-    ofdtautot.close();
+    finish_output(ofdtaueq, filename_Spdtau_eq.str());
+    finish_output(ofdtauvisc, filename_Spdtau_visc.str());
+    finish_output(ofdtaudiff, filename_Spdtau_diff.str());
+    finish_output(ofdtautot, filename_Spdtau_tot.str());
 }
 
 
 void ThermalPhoton::calPhoton_Spvn_dTdtau() {
     // calculate the dilepton, dN/dydM yields and vn
     // integrated out pT, phi and rapidity
-    double eps = 1e-15;
+    const auto normalized_or_zero = [](double numerator, double denominator) {
+        return (denominator != 0.0 && std::isfinite(denominator))
+                   ? numerator/denominator : 0.0;
+    };
     for (int i = 0; i < nTcut; i++) {
         for (int j = 0; j < n_tau_cut; j++) {
 
             for (int m = 0; m < nm; m++) {
                 for (int k = 0; k < np; k++) {
                     for (int l = 0; l < nphi; l++) {
-                        double weight = p[k]*p_weight[k]*phi_weight[l]; // pT and phi_p integrated out
+                        const double momentum_weight = p[k]*p_weight[k]*phi_weight[l]; // pT and phi_p integrated out
                         for (int irap = 0; irap < nrapidity; irap++) {
 
-                            weight *=y_weight[irap]*dy/Dy;
+                            const double weight = momentum_weight*y_weight[irap]*dy/Dy;
 
                             dNdydTdtau_eq[i][j][m] += (
                                     dNd2pTdphidydTdtau_eq[i][j][m][k][l][irap]*weight);
@@ -743,30 +782,22 @@ void ThermalPhoton::calPhoton_Spvn_dTdtau() {
 
             for (int m = 0; m < nm; m++) {
                 for (int order = 1; order < norder ; order++) {
-                    vndTdtau_cos_eq[i][j][m][order] = (
-                            vndTdtau_cos_eq[i][j][m][order]
-                            /(dNdydTdtau_eq[i][j][m] + eps));
-                    vndTdtau_sin_eq[i][j][m][order] = (
-                            vndTdtau_sin_eq[i][j][m][order]
-                            /(dNdydTdtau_eq[i][j][m] + eps));
-                    vndTdtau_cos_visc[i][j][m][order] = (
-                            vndTdtau_cos_visc[i][j][m][order]
-                            /(dNdydTdtau_visc[i][j][m] + eps));
-                    vndTdtau_sin_visc[i][j][m][order] = (
-                            vndTdtau_sin_visc[i][j][m][order]
-                            /(dNdydTdtau_visc[i][j][m] + eps));
-                    vndTdtau_cos_diff[i][j][m][order] = (
-                            vndTdtau_cos_diff[i][j][m][order]
-                            /(dNdydTdtau_diff[i][j][m] + eps));
-                    vndTdtau_sin_diff[i][j][m][order] = (
-                            vndTdtau_sin_diff[i][j][m][order]
-                            /(dNdydTdtau_diff[i][j][m] + eps));
-                    vndTdtau_cos_tot[i][j][m][order] = (
-                            vndTdtau_cos_tot[i][j][m][order]
-                            /(dNdydTdtau_tot[i][j][m] + eps));
-                    vndTdtau_sin_tot[i][j][m][order] = (
-                            vndTdtau_sin_tot[i][j][m][order]
-                            /(dNdydTdtau_tot[i][j][m] + eps));
+                    vndTdtau_cos_eq[i][j][m][order] = normalized_or_zero(
+                            vndTdtau_cos_eq[i][j][m][order], dNdydTdtau_eq[i][j][m]);
+                    vndTdtau_sin_eq[i][j][m][order] = normalized_or_zero(
+                            vndTdtau_sin_eq[i][j][m][order], dNdydTdtau_eq[i][j][m]);
+                    vndTdtau_cos_visc[i][j][m][order] = normalized_or_zero(
+                            vndTdtau_cos_visc[i][j][m][order], dNdydTdtau_visc[i][j][m]);
+                    vndTdtau_sin_visc[i][j][m][order] = normalized_or_zero(
+                            vndTdtau_sin_visc[i][j][m][order], dNdydTdtau_visc[i][j][m]);
+                    vndTdtau_cos_diff[i][j][m][order] = normalized_or_zero(
+                            vndTdtau_cos_diff[i][j][m][order], dNdydTdtau_diff[i][j][m]);
+                    vndTdtau_sin_diff[i][j][m][order] = normalized_or_zero(
+                            vndTdtau_sin_diff[i][j][m][order], dNdydTdtau_diff[i][j][m]);
+                    vndTdtau_cos_tot[i][j][m][order] = normalized_or_zero(
+                            vndTdtau_cos_tot[i][j][m][order], dNdydTdtau_tot[i][j][m]);
+                    vndTdtau_sin_tot[i][j][m][order] = normalized_or_zero(
+                            vndTdtau_sin_tot[i][j][m][order], dNdydTdtau_tot[i][j][m]);
                 }
             }
         }
@@ -844,10 +875,10 @@ void ThermalPhoton::outputPhoton_Spvn_dTdtau(string path, double Tcut_high, doub
            	fphotondNdy_tot << endl;
        	}
 	}
-    fphotondNdy_eq.close();
-    fphotondNdy_visc.close();
-    fphotondNdy_diff.close();
-    fphotondNdy_tot.close();
+    finish_output(fphotondNdy_eq, filename_stream_dNdydTdtau_eq.str());
+    finish_output(fphotondNdy_visc, filename_stream_dNdydTdtau_visc.str());
+    finish_output(fphotondNdy_diff, filename_stream_dNdydTdtau_diff.str());
+    finish_output(fphotondNdy_tot, filename_stream_dNdydTdtau_tot.str());
 
 
     // yields in T
@@ -895,10 +926,10 @@ void ThermalPhoton::outputPhoton_Spvn_dTdtau(string path, double Tcut_high, doub
         fphotondNdydT_tot << endl;
     }
 
-    fphotondNdydT_eq.close();
-    fphotondNdydT_visc.close();
-    fphotondNdydT_diff.close();
-    fphotondNdydT_tot.close();
+    finish_output(fphotondNdydT_eq, filename_stream_dNdydT_eq.str());
+    finish_output(fphotondNdydT_visc, filename_stream_dNdydT_visc.str());
+    finish_output(fphotondNdydT_diff, filename_stream_dNdydT_diff.str());
+    finish_output(fphotondNdydT_tot, filename_stream_dNdydT_tot.str());
 
 
     // yields in tau
@@ -946,10 +977,10 @@ void ThermalPhoton::outputPhoton_Spvn_dTdtau(string path, double Tcut_high, doub
         fphotondNdydtau_tot << endl;
     }
 
-    fphotondNdydtau_eq.close();
-    fphotondNdydtau_visc.close();
-    fphotondNdydtau_diff.close();
-    fphotondNdydtau_tot.close();
+    finish_output(fphotondNdydtau_eq, filename_stream_dNdydtau_eq.str());
+    finish_output(fphotondNdydtau_visc, filename_stream_dNdydtau_visc.str());
+    finish_output(fphotondNdydtau_diff, filename_stream_dNdydtau_diff.str());
+    finish_output(fphotondNdydtau_tot, filename_stream_dNdydtau_tot.str());
 
 
     // flow coefficients
@@ -1011,10 +1042,10 @@ void ThermalPhoton::outputPhoton_Spvn_dTdtau(string path, double Tcut_high, doub
             fphotonvn_tot << endl;
         }
     }
-    fphotonvn_eq.close();
-    fphotonvn_visc.close();
-    fphotonvn_diff.close();
-    fphotonvn_tot.close();
+    finish_output(fphotonvn_eq, filename_stream_vndTdtau_eq.str());
+    finish_output(fphotonvn_visc, filename_stream_vndTdtau_visc.str());
+    finish_output(fphotonvn_diff, filename_stream_vndTdtau_diff.str());
+    finish_output(fphotonvn_tot, filename_stream_vndTdtau_tot.str());
 }
 
 

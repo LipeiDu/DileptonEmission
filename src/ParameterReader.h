@@ -6,6 +6,7 @@ Version 1.02 (03-14-2012) Zhi Qiu
 #ifndef _ParameterReaderHeader
 #define _ParameterReaderHeader
 
+#include <set>
 #include <vector>
 #include <string>
 
@@ -13,6 +14,7 @@ class ParameterReader {
  private:
     std::vector<std::string>* names;
     std::vector<double>* values;  // store all parameter names and values
+    std::set<std::string> requested_;  // lower-case names queried by getVal
 
     // all substring after "symbol" in "str" will be removed
     std::string removeComments(std::string str, std::string commentSymbol);
@@ -49,17 +51,21 @@ class ParameterReader {
     double getVal(std::string name);
     double getVal(std::string name, double value);
 
+    // Return an on/off switch; any value other than 0 or 1 stops the run.
+    int getSwitch(std::string name);
+    int getSwitch(std::string name, int default_value);
+
     // print out all parameters to the screen
     void echo();
+
+    // Names that were supplied but never requested, excluding the given
+    // lower-case names (accepted for compatibility with older files).
+    std::vector<std::string> unusedNames(
+        const std::vector<std::string> &accepted=std::vector<std::string>()) const;
+
+    // Print one warning per unused supplied name; returns their number.
+    std::size_t warnUnused(
+        const std::vector<std::string> &accepted=std::vector<std::string>()) const;
 };
 
 #endif
-
-/***********************************************************************
-Changelog:
-09-20-2011: Ver1.01
- -- Bug fix: If the parameter file that is passed to the readFromFile function does not exist, the program stops instead of going into infinite loops.
-03-13-2012: Ver1.02
- -- Bug fix: The commentSymbol parameter was not passed to the phraseOneLine
- function in readFromFile.
-***********************************************************************/

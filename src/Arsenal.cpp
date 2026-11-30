@@ -700,3 +700,16 @@ void deleteA2DMatrix(double **mat, const int n1) {
 }
 
 }
+
+
+//**********************************************************************
+void ARSENAL::finish_output(std::ofstream &stream, const std::string &path)
+{
+  stream.close();
+  if (stream.fail()) {
+    std::cerr << "[output]: failed to write " << path
+              << " (check that results/ exists, is writable and has space)"
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+}

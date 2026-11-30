@@ -3,9 +3,11 @@
 #include <sstream>
 #include <fstream>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <string>
 #include <omp.h>
+#include <algorithm>
 #include <vector>
 #include <unordered_set>
 
@@ -30,6 +32,7 @@ using ARSENAL::deleteA3DMatrix;
 using ARSENAL::deleteA4DMatrix;
 using ARSENAL::deleteA5DMatrix;
 using ARSENAL::deleteA6DMatrix;
+using ARSENAL::finish_output;
 using TENSORTRANSFORM::getTransverseflow_u_mu_low;
 using TENSORTRANSFORM::lorentz_boost_matrix;
 
@@ -41,12 +44,38 @@ PhotonEmission::PhotonEmission(std::shared_ptr<ParameterReader> paraRdr_in) {
     paraRdr = paraRdr_in;
     output_path = "results/";
 
-    hydro_flag = paraRdr->getVal("hydro_flag");
-    differential_flag = paraRdr->getVal("differential_flag");
-    turn_off_transverse_flow = paraRdr->getVal("turn_off_transverse_flow");
-    turn_on_muB_ = static_cast<int>(paraRdr->getVal("turn_on_muB", 1));
-    test_code_flag = static_cast<int>(paraRdr->getVal("test_code_flag", 0));
-    emission_rate_flag = paraRdr->getVal("dilepton_emission_rate");
+    const double differential = paraRdr->getVal("differential_flag");
+    if (differential != 0.0 && differential != 1.0) {
+        cerr << "[parameters]: differential_flag must be 0 or 1; got "
+             << differential << endl;
+        std::exit(EXIT_FAILURE);
+    }
+    differential_flag = static_cast<int>(differential);
+    turn_off_transverse_flow = paraRdr->getSwitch("turn_off_transverse_flow");
+    turn_on_muB_ = paraRdr->getSwitch("turn_on_muB", 1);
+    test_code_flag = paraRdr->getSwitch("test_code_flag", 0);
+    if (differential_flag == 1) {
+        // Check the decomposition bin counts before any array is sized by them.
+        const auto bin_count = [this](const char *name) {
+            const double count = paraRdr->getVal(name);
+            if (!(count >= 2.0) || count > 1.0e6 || std::floor(count) != count) {
+                cerr << "[parameters]: differential output requires nTcut >= 2 "
+                     << "and n_tau_cut >= 2 (integers); got " << name << " = "
+                     << count << endl;
+                std::exit(EXIT_FAILURE);
+            }
+            return static_cast<int>(count);
+        };
+        nTcut = bin_count("nTcut");
+        n_tau_cut = bin_count("n_tau_cut");
+    }
+    const double rate = paraRdr->getVal("dilepton_emission_rate");
+    if (rate != 0.0 && rate != 1.0 && rate != 2.0) {
+        cerr << "[parameters]: dilepton_emission_rate must be 0, 1 or 2; got "
+             << rate << endl;
+        std::exit(EXIT_FAILURE);
+    }
+    emission_rate_flag = static_cast<int>(rate);
 
     // omp parameters
     CORES = 1;
@@ -146,8 +175,6 @@ PhotonEmission::~PhotonEmission() {
     deleteA2DMatrix(vn_sin_tot, norder);
 
     if (differential_flag == 1) {
-        nTcut = paraRdr->getVal("nTcut");
-        n_tau_cut = paraRdr->getVal("n_tau_cut");
         deleteA6DMatrix(dNd2pTdphidydTdtau_eq, nTcut, n_tau_cut, nm, np, nphi);
         deleteA6DMatrix(dNd2pTdphidydTdtau_visc, nTcut, n_tau_cut, nm, np, nphi);
         deleteA6DMatrix(dNd2pTdphidydTdtau_diff, nTcut, n_tau_cut, nm, np, nphi);
@@ -162,13 +189,12 @@ PhotonEmission::~PhotonEmission() {
 
 
 void PhotonEmission::set_hydroGridinfo() {
-    gridX0 = paraRdr->getVal("Xmin");
-    gridY0 = paraRdr->getVal("Ymin");
-    gridDx = paraRdr->getVal("dx");
-    gridDy = paraRdr->getVal("dy");
-    gridDtau = paraRdr->getVal("dTau");
-    neta = paraRdr->getVal("neta");
+    // The MUSIC file supplies the space-time grid.
     ETAmax = paraRdr->getVal("ETAmax");
+    if (ETAmax < 0.0) {
+        cerr << "[parameters]: ETAmax must be nonnegative; got " << ETAmax << endl;
+        std::exit(EXIT_FAILURE);
+    }
 
     nm = paraRdr->getVal("nm");
     np = paraRdr->getVal("np");
@@ -177,18 +203,11 @@ void PhotonEmission::set_hydroGridinfo() {
     norder = paraRdr->getVal("norder");
 
     T_dec = paraRdr->getVal("T_dec");
-    T_sw_high = paraRdr->getVal("T_sw_high");
-    T_sw_low = paraRdr->getVal("T_sw_low");
-
-    nTcut = paraRdr->getVal("nTcut");
-    n_tau_cut = paraRdr->getVal("n_tau_cut");
 
     T_test =  paraRdr->getVal("T_test");
     muB_test =  paraRdr->getVal("muB_test");
     rhoB_eplusp_test =  paraRdr->getVal("rhoB_eplusp_test");
     inv_eplusp_test =  paraRdr->getVal("inv_eplusp_test");
-
-    calHGIdFlag = paraRdr->getVal("CalHGIdFlag");
 }
 
 
@@ -196,17 +215,10 @@ void PhotonEmission::print_hydroGridinfo() {
     cout << "----------------------------------------" << endl;
     cout << "-- Parameters list for photon emission:" << endl;
     cout << "----------------------------------------" << endl;
-    cout << "tau_start =" << paraRdr->getVal("tau_start") << " fm/c." << endl;
-    cout << "tau_end =" << paraRdr->getVal("tau_end") << " fm/c." << endl;
-    cout << "dTau = " << gridDtau << " fm/c" << endl;
-    cout << "X_min = " << gridX0 << " fm/c" << endl;
-    cout << "dx = " << gridDx << " fm/c" << endl;
-    cout << "Y_min = " << gridY0 << " fm/c" << endl;
-    cout << "dy = " << gridDy << " fm/c" << endl;
-    cout << endl;
-
+    cout << "|eta_s| <= " << ETAmax << endl;
     cout << "T_dec = " << T_dec << " GeV." << endl;
-    cout << "T_sw = " << T_sw_low <<  " to " << T_sw_high << " GeV."<< endl;
+    cout << "Emission above T_sw(muB) = 0.166 - 0.139 muB^2 - 0.053 muB^4 GeV."
+         << endl;
     cout << endl;
 
     cout << "dilepton_emission_rate = " << emission_rate_flag << endl;
@@ -223,12 +235,6 @@ void PhotonEmission::print_hydroGridinfo() {
     cout << "Dilepton invariant mass: " << paraRdr->getVal("dilepton_mass_i")
          << " to " << paraRdr->getVal("dilepton_mass_f") << " GeV, "
          << "n_m =" << nm << endl;
-    cout << "Calculate individual channels in Hadron Resonance Gas phase: ";
-    if (calHGIdFlag == 0) {
-       cout << " No! " << endl;
-    } else {
-       cout << " Yes!" << endl;
-    }
 
     if (test_code_flag == 1) {
         cout << endl;
@@ -253,6 +259,13 @@ void PhotonEmission::InitializePhotonEmissionRateTables() {
         dilepton_QGP_thermal = std::unique_ptr<ThermalPhoton>(
             new QGP_NLO(paraRdr, "QGP_NLO_total"));
         dilepton_QGP_thermal->readEmissionrateFromFile(true);// true to read in the NLO emission table
+        if (paraRdr->getVal("include_shearvisc_deltaf") != 0
+            || paraRdr->getVal("include_baryondiff_deltaf") != 0) {
+            cerr << "[NLO rate]: warning: the NLO rate supplies equilibrium "
+                 << "emission only; include_shearvisc_deltaf and "
+                 << "include_baryondiff_deltaf are ignored, so the visc, diff "
+                 << "and tot outputs equal eq" << endl;
+        }
     }
 }
 
@@ -265,9 +278,11 @@ void PhotonEmission::calPhotonemission_3d(void *hydroinfo_ptr_in) {
                 reinterpret_cast<Hydroinfo_MUSIC*>(hydroinfo_ptr_in);
 
     // photon momentum in the lab frame
-    double M_ll[nm]; // invariant mass array
-    double p_q[np], phi_q[nphi], y_q[nrapidity];
-    double sin_phiq[nphi], cos_phiq[nphi];
+    // These sizes are runtime configuration values, so use standard C++
+    // storage rather than compiler-specific variable-length arrays.
+    std::vector<double> M_ll(nm); // invariant mass array
+    std::vector<double> p_q(np), phi_q(nphi), y_q(nrapidity);
+    std::vector<double> sin_phiq(nphi), cos_phiq(nphi);
 
     for (int k = 0; k < nrapidity; k++) {
         y_q[k] = dilepton_QGP_thermal->getPhotonrapidity(k);
@@ -303,10 +318,18 @@ void PhotonEmission::calPhotonemission_3d(void *hydroinfo_ptr_in) {
     T_cuthigh =hydroinfo_MUSIC_ptr->get_hydro_T_max();
 
     // output results in (T, tau)
-    double dT_cut = (T_cuthigh - T_cutlow)/(nTcut - 1);
-    double dtau_cut = (tau_cut_high - tau_cut_low)/(n_tau_cut - 1);
+    double dT_cut = 1.0;
+    double dtau_cut = 1.0;
 
     if (differential_flag == 1){
+        if (!(T_cuthigh > T_cutlow) || !(tau_cut_high > tau_cut_low)) {
+            cerr << "PhotonEmission::calPhotonemission_3d: differential "
+                 << "output requires nonzero temperature and proper-time ranges"
+                 << endl;
+            std::exit(EXIT_FAILURE);
+        }
+        dT_cut = (T_cuthigh - T_cutlow)/(nTcut - 1);
+        dtau_cut = (tau_cut_high - tau_cut_low)/(n_tau_cut - 1);
         if (tau_max>tau_cut_high||tau0<tau_cut_low){
             printf("Warning: proper time out of [tau_cut_low, tau_cut_high].\n");
             printf("The boundaries should be enlarged to encolse all hydro cells...\n");
@@ -342,15 +365,19 @@ void PhotonEmission::calPhotonemission_3d(void *hydroinfo_ptr_in) {
     // loop over all fluid cells
     // subdivide bite size chunks of freezeout surface across cores
     int ncells = 0;
+#ifndef _OPENMP
     double tau_now = 0.0;
+#endif
+    const bool ignore_cell_velocity =
+        test_code_flag == 1 || turn_off_transverse_flow == 1;
 
     #pragma omp parallel for reduction(+:ncells)
     for(long n = 0; n < CORES; n++)
     {
         long endFO = FO_chunk;
 
-        int processedCells = 0;  // Counter for processed cells
-        int printInterval = 0.25 * endFO;  // Print at 25% intervals
+        long processedCells = 0;  // Counter for processed cells
+        const long printInterval = std::max(1L, endFO/4);
 
         for(long int icell = 0; icell < endFO; icell++)  // cell index inside each chunk
         {
@@ -396,31 +423,38 @@ void PhotonEmission::calPhotonemission_3d(void *hydroinfo_ptr_in) {
             double ed_local = fluidCellptr.ed;
             double pd_local = fluidCellptr.pressure;
             double temp_local = fluidCellptr.temperature;
-            double temp_inv = 1/temp_local;
-
-            // note that when turn_on_muB_=0, muB and rhoB are set to zero as follows
+            // turn_on_muB=0 removes muB and rhoB from the rate below (muB_rate).
             double muB_local = fluidCellptr.muB;
             double rhoB_local = fluidCellptr.rhoB;
-            double inv_eplusp = 1./(ed_local+pd_local);
-            double rhoB_over_eplusp = rhoB_local*inv_eplusp;
-
-            double T_sw = 0.166 - 0.139 * pow(muB_local, 2) - 0.053 * pow(muB_local, 4); // Cleymans et al
 
             // validation setup, using some constant values to test the code
             if(test_code_flag==1){
                 temp_local = T_test;
-                temp_inv = 1/temp_local;
                 muB_local = muB_test;
-                rhoB_over_eplusp = rhoB_eplusp_test;
-                inv_eplusp = inv_eplusp_test;
                 volume = 1.0;
                 eta_local = 0.0;
-                turn_off_transverse_flow = 1;
             }
 
-            // fluid cell is out of interest, temperature below T_dec or eta larger than ETAmax
-            if (temp_local < T_dec || eta_local > ETAmax)
+            // ETAmax is a magnitude: apply the same acceptance at positive
+            // and negative space-time rapidity.
+            if (temp_local < T_dec || std::abs(eta_local) > ETAmax)
                 continue;
+
+            double temp_inv = 1./temp_local;
+            double inv_eplusp = 1./(ed_local + pd_local);
+            double rhoB_over_eplusp = rhoB_local*inv_eplusp;
+            if (test_code_flag == 1) {
+                rhoB_over_eplusp = rhoB_eplusp_test;
+                inv_eplusp = inv_eplusp_test;
+            }
+
+            // The switching curve always uses the cell muB; turn_on_muB=0
+            // only removes muB from the emission rate.
+            double T_sw = 0.166 - 0.139 * pow(muB_local, 2)
+                          - 0.053 * pow(muB_local, 4); // Cleymans et al
+            const double muB_rate = turn_on_muB_ ? muB_local : 0.0;
+            const double rhoB_over_eplusp_rate =
+                turn_on_muB_ ? rhoB_over_eplusp : 0.0;
 
             if (differential_flag == 1){
                 if (temp_local > T_cuthigh||temp_local < T_cutlow||tau_local>tau_cut_high||tau_local<tau_cut_low){
@@ -437,12 +471,18 @@ void PhotonEmission::calPhotonemission_3d(void *hydroinfo_ptr_in) {
             }
 
             // indices for the output in (T, tau)
-            int idx_T = (int)std::floor((temp_local - T_cutlow)/dT_cut + eps);
-            int idx_tau = (int)std::floor((tau_local - tau_cut_low)/dtau_cut + eps);
+            int idx_T = 0;
+            int idx_tau = 0;
+            if (differential_flag == 1) {
+                idx_T = (int)std::floor(
+                    (temp_local - T_cutlow)/dT_cut + eps);
+                idx_tau = (int)std::floor(
+                    (tau_local - tau_cut_low)/dtau_cut + eps);
+            }
 
             // ueta = tau*ueta
             double ux, uy, ueta;
-            if (turn_off_transverse_flow == 1) {
+            if (ignore_cell_velocity) {
                 ux = 0.0;
                 uy = 0.0;
                 ueta = 0.0;
@@ -585,11 +625,9 @@ void PhotonEmission::calPhotonemission_3d(void *hydroinfo_ptr_in) {
                             if (temp_local > T_sw) {
                                 // QGP emission
                                 double QGP_fraction = 1.0;
-                                muB_local = turn_on_muB_*muB_local;
-                                rhoB_over_eplusp = turn_on_muB_*rhoB_over_eplusp;
                                 dilepton_QGP_thermal->calThermalPhotonemission_3d(
                                     Eq_localrest_Tb, M_ll[j], visc_fac, bulkPi_fac, diff_fac,
-                                    temp_local, muB_local, inv_eplusp, rhoB_over_eplusp, volume, QGP_fraction,
+                                    temp_local, muB_rate, inv_eplusp, rhoB_over_eplusp_rate, volume, QGP_fraction,
                                     dNd2pTdphidy_cell_eq, dNd2pTdphidy_cell_eqT, dNd2pTdphidy_cell_eqL, dNd2pTdphidy_cell_visc,
                                     dNd2pTdphidy_cell_diff, dNd2pTdphidy_cell_tot);
                             }
@@ -687,7 +725,7 @@ void PhotonEmission::calPhotonemission_3d(void *hydroinfo_ptr_in) {
 
     // Total number of elements that satisfy the condition
     // int total_count = ncells;
-    printf("Cells above T_sw_high=%d...\n", ncells);
+    printf("Cells above T_sw(muB)=%d...\n", ncells);
 
     // free memory
     free(dNd2pTdphidy_eq_all);
@@ -722,6 +760,12 @@ void PhotonEmission::outputPhotonSpvn_individualchannel() {
 void PhotonEmission::calPhoton_total_Spvn() {
     // integrate over rapidity, azimuthal angle of momentum, and pT
     // calculate dN/(2pi dydM)
+
+    const auto normalized_or_zero = [](double numerator,
+                                        double denominator) {
+        return (denominator != 0.0 && std::isfinite(denominator))
+                   ? numerator/denominator : 0.0;
+    };
 
     double dy = dilepton_QGP_thermal->get_dy();
     for (int m = 0; m < nm; m++) {
@@ -775,14 +819,22 @@ void PhotonEmission::calPhoton_total_Spvn() {
                 vn_sin_tot[order][m] += vnpT_sin_tot[order][m][i]*p*pweight;
 
                 // pT differential flow
-                vnpT_cos_eq[order][m][i]  = vnpT_cos_eq[order][m][i]/dNd2pTd2M_eq[m][i];
-                vnpT_cos_visc[order][m][i]  = vnpT_cos_visc[order][m][i]/dNd2pTd2M_visc[m][i];
-                vnpT_cos_diff[order][m][i]  = vnpT_cos_diff[order][m][i]/dNd2pTd2M_diff[m][i];
-                vnpT_cos_tot[order][m][i] = vnpT_cos_tot[order][m][i]/dNd2pTd2M_tot[m][i];
-                vnpT_sin_eq[order][m][i]  = vnpT_sin_eq[order][m][i]/dNd2pTd2M_eq[m][i];
-                vnpT_sin_visc[order][m][i]  = vnpT_sin_visc[order][m][i]/dNd2pTd2M_visc[m][i];
-                vnpT_sin_diff[order][m][i]  = vnpT_sin_diff[order][m][i]/dNd2pTd2M_diff[m][i];
-                vnpT_sin_tot[order][m][i] = vnpT_sin_tot[order][m][i]/dNd2pTd2M_tot[m][i];
+                vnpT_cos_eq[order][m][i] = normalized_or_zero(
+                    vnpT_cos_eq[order][m][i], dNd2pTd2M_eq[m][i]);
+                vnpT_cos_visc[order][m][i] = normalized_or_zero(
+                    vnpT_cos_visc[order][m][i], dNd2pTd2M_visc[m][i]);
+                vnpT_cos_diff[order][m][i] = normalized_or_zero(
+                    vnpT_cos_diff[order][m][i], dNd2pTd2M_diff[m][i]);
+                vnpT_cos_tot[order][m][i] = normalized_or_zero(
+                    vnpT_cos_tot[order][m][i], dNd2pTd2M_tot[m][i]);
+                vnpT_sin_eq[order][m][i] = normalized_or_zero(
+                    vnpT_sin_eq[order][m][i], dNd2pTd2M_eq[m][i]);
+                vnpT_sin_visc[order][m][i] = normalized_or_zero(
+                    vnpT_sin_visc[order][m][i], dNd2pTd2M_visc[m][i]);
+                vnpT_sin_diff[order][m][i] = normalized_or_zero(
+                    vnpT_sin_diff[order][m][i], dNd2pTd2M_diff[m][i]);
+                vnpT_sin_tot[order][m][i] = normalized_or_zero(
+                    vnpT_sin_tot[order][m][i], dNd2pTd2M_tot[m][i]);
             }
 
             // pT integrated spectra, dN/(MdMdy)
@@ -806,14 +858,22 @@ void PhotonEmission::calPhoton_total_Spvn() {
     // pT integrated flow
     for (int m = 0; m < nm; m++) {
         for (int order = 1; order < norder ; order++) {
-            vn_cos_eq[order][m]  = vn_cos_eq[order][m]/dNd2Mdy_eq[m];
-            vn_sin_eq[order][m]  = vn_sin_eq[order][m]/dNd2Mdy_eq[m];
-            vn_cos_visc[order][m]  = vn_cos_visc[order][m]/dNd2Mdy_visc[m];
-            vn_sin_visc[order][m]  = vn_sin_visc[order][m]/dNd2Mdy_visc[m];
-            vn_cos_diff[order][m]  = vn_cos_diff[order][m]/dNd2Mdy_diff[m];
-            vn_sin_diff[order][m]  = vn_sin_diff[order][m]/dNd2Mdy_diff[m];
-            vn_cos_tot[order][m] = vn_cos_tot[order][m]/dNd2Mdy_tot[m];
-            vn_sin_tot[order][m] = vn_sin_tot[order][m]/dNd2Mdy_tot[m];
+            vn_cos_eq[order][m] = normalized_or_zero(
+                vn_cos_eq[order][m], dNd2Mdy_eq[m]);
+            vn_sin_eq[order][m] = normalized_or_zero(
+                vn_sin_eq[order][m], dNd2Mdy_eq[m]);
+            vn_cos_visc[order][m] = normalized_or_zero(
+                vn_cos_visc[order][m], dNd2Mdy_visc[m]);
+            vn_sin_visc[order][m] = normalized_or_zero(
+                vn_sin_visc[order][m], dNd2Mdy_visc[m]);
+            vn_cos_diff[order][m] = normalized_or_zero(
+                vn_cos_diff[order][m], dNd2Mdy_diff[m]);
+            vn_sin_diff[order][m] = normalized_or_zero(
+                vn_sin_diff[order][m], dNd2Mdy_diff[m]);
+            vn_cos_tot[order][m] = normalized_or_zero(
+                vn_cos_tot[order][m], dNd2Mdy_tot[m]);
+            vn_sin_tot[order][m] = normalized_or_zero(
+                vn_sin_tot[order][m], dNd2Mdy_tot[m]);
         }
     }
 }
@@ -1032,4 +1092,20 @@ void PhotonEmission::outputPhoton_total_SpMatrix_and_SpvnpT() {
         fphoton_diff_inte_Spvn << endl;
         fphoton_tot_inte_Spvn << endl;
     }
+
+    finish_output(fphoton_eq_SpMatrix, filename_stream_eq_SpMatrix.str());
+    finish_output(fphoton_eq_Spvn, filename_stream_eq_Spvn.str());
+    finish_output(fphoton_eq_inte_Spvn, filename_stream_eq_inte_Spvn.str());
+    finish_output(fphoton_eq_TL_SpMatrix, filename_stream_eq_TL_SpMatrix.str());
+    finish_output(fphoton_eq_TL_Spvn, filename_stream_eq_TL_Spvn.str());
+    finish_output(fphoton_eq_TL_inte_Spvn, filename_stream_eq_TL_inte_Spvn.str());
+    finish_output(fphoton_visc_SpMatrix, filename_stream_visc_SpMatrix.str());
+    finish_output(fphoton_visc_Spvn, filename_stream_visc_Spvn.str());
+    finish_output(fphoton_visc_inte_Spvn, filename_stream_visc_inte_Spvn.str());
+    finish_output(fphoton_diff_SpMatrix, filename_stream_diff_SpMatrix.str());
+    finish_output(fphoton_diff_Spvn, filename_stream_diff_Spvn.str());
+    finish_output(fphoton_diff_inte_Spvn, filename_stream_diff_inte_Spvn.str());
+    finish_output(fphoton_tot_SpMatrix, filename_stream_tot_SpMatrix.str());
+    finish_output(fphoton_tot_Spvn, filename_stream_tot_Spvn.str());
+    finish_output(fphoton_tot_inte_Spvn, filename_stream_tot_inte_Spvn.str());
 }

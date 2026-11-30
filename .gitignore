@@ -3,6 +3,7 @@
 .DS_Store
 results*
 test/
+tmp/
 *.e
 lib/
 hydro_photon_emission
@@ -11,3 +12,16 @@ utilities/*.pdf
 __pycache__
 test.*
 AuAu*
+
+# Local builds and generated validation figures
+build/
+output/
+validation-figures/
+
+# Local benchmark work stays outside the public source tree.
+benchmark_runs/
+
+# Notebook environments and generated output
+.venv/
+.ipynb_checkpoints/
+notebooks/figures/

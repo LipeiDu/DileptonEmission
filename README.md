@@ -1,92 +1,66 @@
-DileptonEmission
-=============================
+# DileptonEmission
 
-The interface between hydrodynamic evolution and thermal dilepton emission, known as `DileptonEmission`, is adapted from a photon emission code available at [this GitHub repository](https://github.com/chunshen1987/photonEmission_hydroInterface). This adaptation allows for the seamless integration of thermal dilepton emission calculations with hydrodynamic simulations, providing a comprehensive framework for studying the emission of dileptons in heavy-ion collisions.
+**AI assistance.** The main code structure was developed before the widespread use of generative AI coding tools. More recent maintenance—including code refinements, optimization, numerical validation, tests, documentation and plotting examples—has benefited from AI assistance.
 
-## Usage Instructions
+DileptonEmission computes thermal dilepton spectra and flow harmonics from MUSIC hydrodynamic evolution. It is adapted from the [photon-emission hydro interface](https://github.com/chunshen1987/photonEmission_hydroInterface). It supports analytic, finite-baryon-density LO and tabulated NLO QGP dilepton rates. Because thermal dileptons come from virtual photons, the code's classes and some parameters use “photon” names. Hadron-gas and real-photon emission are not included.
 
-### Performing a Simple Event
+**License.** Lipei Du's contributions are licensed under GPL-3.0-or-later. The full distribution's upstream licensing permissions remain under review. See [licensing scope and third-party notices](LICENSING.md) and the [license text](LICENSE).
 
-To run a simple event using this code, follow these steps:
+**Citation and acknowledgment.** If you use this code in research, please cite both [Phys. Rev. C 109, 044915 (2024)](https://doi.org/10.1103/PhysRevC.109.044915) and [Phys. Rev. Lett. 132, 172301 (2024)](https://doi.org/10.1103/PhysRevLett.132.172301), and acknowledge **DileptonEmission** by name or include a link to [the code repository](https://github.com/LipeiDu/DileptonEmission). [Full references and additional relevant studies](#relevant-studies) are listed below.
 
-1. **Clone and Compile the Code**
+## Build and test
 
-   Clone the code from the repository and compile it.
+Install a C++11 compiler with OpenMP, CMake 3.12 or newer (3.20 for the `ctest --test-dir` command below), and the HDF5 and GSL development libraries. Python 3.9 or newer enables the generated-input tests. On macOS with Apple Clang, install `libomp` and add `-DOpenMP_ROOT=$(brew --prefix libomp)` to the first command; see [the run guide](RUNNING.md#build-and-test) for other toolchains.
 
-2. **Create a `parameters.dat` File**
-
-   In the working directory of the code, create a file named `parameters.dat` to set up all the relevant parameters. Ensure this file contains the necessary configurations for your simulation.
-
-3. **Create a `results/` Folder**
-
-   In the working directory of the code, create a folder named `results/`. This is where the simulation results will be saved.
-
-4. **Copy Hydrodynamic Evolution Data**
-
-   Copy the hydrodynamic evolution file, `evolution_all_xyeta.dat` from `MUSIC`, and the hydro parameter file, `music_input`, into the `results/` folder. Make sure the code is set up to read an evolution file from a different hydrodynamic code in the required format if needed.
-
-5. **Set the Number of Threads and Run the Simulation**
-
-   Set the `OMP_NUM_THREADS` environment variable to specify the desired number of threads for parallel processing. For example:
-
-   ```bash
-   export OMP_NUM_THREADS=4
-   ```
-   
-   Execute the simulation by running:
-   
-   ```
-   ./dilepton_emission.e
-   ```
-
-That's it! Your simulation will run, and the results will be saved in the `results/` folder.
-
-### Running Events on a Cluster
-
-You can utilize the Python script `generate_jobs.py` to streamline the process of creating event folders, linking necessary files, generating parameter files, and submitting jobs to a Cluster. To run this script, you can simply execute the following command:
-
-```
-python ./generate_jobs.py AuAu 7.7 00 10 {suffix} parameters_dict_user.py
+```bash
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure
 ```
 
-- `AuAu 7.7` specifies the collision system and the beam energy.
-- `00` and `10` determine the centrality class.
-- `{suffix}` is a customizable string that's added to the event folder name, resulting in a format like `AuAu7.7_00_10_{suffix}`.
-- `parameters_dict_user.py` allows you to configure user-specific parameters.
+The 47 tests run the executable on small generated inputs and compare with independent analytic references. They need no event data or Python packages; see [what they cover](tests/README.md).
 
-Within the `config` folder, you'll find a file named `parameters_dict_master.py`, which contains all the default parameters you might need for reference and customization. This straightforward process enables you to efficiently generate event configurations and submit them to a Cluster for further processing.
+## Publication notebooks
 
-**Important Note**: The current script expects specific directory structures within your home directory. Please ensure that alongside the working directory `dilepton`, you have an `iEBE-sampler` directory in the same home directory. This `iEBE-sampler` directory should contain the hydrodynamic events with names such as `AuAu7.7_00_10` and `AuAu19.6_70_80`. The script relies on these events for its operations.
+The [publication notebooks](notebooks/README.md) recreate the NLO mass spectra and ratios, normalized thermal model curves, and virtual-photon temperature comparison from the papers below. Compact numerical reference tables are included, so the notebooks run without cluster access or evolution files. They also accept spectra from your own calculations. Analysis dependencies are separate from the standard-library-only executable tests.
 
-#### Event Folder Generated by `generate_jobs.py`
+![Publication mass-spectrum example](notebooks/previews/nlo_mass_spectra.png)
 
-Within the event folder, which has names such as `AuAu7.7_00_10_suffix`, you will find the following files and folders:
+The example shows 40–50% Au+Au at 7.7 and 19.6 GeV. The curves distinguish observed-rapidity acceptance and the chemical potential used in the rate; lower panels give ratios to the finite-chemical-potential window result. The notebooks explain the measures, normalization and fit procedure.
 
-- `dilepton_emission.e`: A symbolic link to the `dilepton_emission.e` executable file in the working directory.
-- `hdf5_zip_results.py`: A Python script used to compress all result files into an h5 file, named as `dilepton_results_AuAu7.7_00_10_suffix.h5`.
-- `parameters_dict_user.py`: A copy of the Python script used to set user-specific parameters.
-- `parameters.dat`: The parameter file, which is generated with a combination of user-specific parameters and default parameters.
-- `ph_rates`: A symbolic link to the folder containing emission rates.
-- `results`: The results folder housing result files and a symbolic link to the hydrodynamic evolution file.
-- `submit_jobs.pbs`: A file used for job submission on a cluster.
+## Run a calculation
 
-The Slurm job script `submit_jobs.pbs` performs the following tasks:
+Prepare a working directory containing `parameters.dat`, the required rate tables under `ph_rates/`, and the MUSIC mode-12 binary evolution at `results/evolution_all_xyeta.dat`. Then run the built executable from that working directory:
 
-- Configures job options using `#SBATCH` directives.
-- Loads required modules.
-- Sets the `OMP_NUM_THREADS` environment variable to define the desired number of threads for parallel processing.
-- Executes the simulation.
-- Compresses all result files into an h5 file.
+```bash
+OMP_NUM_THREADS=4 /absolute/path/to/build/src/dilepton_emission.e
+```
 
-#### Additional Utility Scripts
+Results are written to `results/`. Arguments such as `ETAmax=1.5` override `parameters.dat`. Set `differential_flag=1` to also bin the emission in temperature and proper time (this needs more memory).
 
-1. **Generate and Submit Jobs Script**
-   - Generates event folders and submits jobs for different centrality classes at a given beam energy.
-   - Usage: `sh generate_and_submit_all_centralities_jobs.sh 7.7 {suffix} parameters_dict_user.py`
-2. **Download Results Script**
-   - Downloads all result files for different centrality classes at a given beam energy.
-   - Usage: `sh download_all_centralities_jobs.sh 7.7 {suffix}`
-3. **Download Multiple Energies Script**
-   - Loops the "Download Results Script" over selected beam energies.
-   - Usage: `sh download_all_energies_jobs.sh`
-   - The suffix needs to be specified in the script file.
+- [Build, input preparation and batch use](RUNNING.md)
+- [Numerical conventions, architecture and output formats](DESIGN.md)
+- [Executable tests and validation figures](tests/README.md)
+- [Publication plots, data definitions and notebook instructions](notebooks/README.md)
+- [Changes since the 2024 version](CHANGES.md)
+
+For batch execution, use the same prepared run directory and executable command inside a scheduler script configured for your computing environment.
+
+## Relevant studies
+
+Selected relevant studies by L. Du and collaborators are listed below. This is not a complete bibliography of work using DileptonEmission: the code has also been used in studies without L. Du on the author list.
+
+- **Dilepton production at next-to-leading order and intermediate invariant-mass observables**\
+  J. Churchill, **L. Du**, C. Gale, G. Jackson, S. Jeon, *Phys. Rev. C* **109**, 044915 (2024) · [arXiv:2311.06675](https://arxiv.org/abs/2311.06675) · [DOI](https://doi.org/10.1103/PhysRevC.109.044915)
+
+- **Virtual Photons Shed Light on the Early Temperature of Dense QCD Matter**\
+  J. Churchill, **L. Du**, C. Gale, G. Jackson, S. Jeon, *Phys. Rev. Lett.* **132**, 172301 (2024) · [arXiv:2311.06951](https://arxiv.org/abs/2311.06951) · [DOI](https://doi.org/10.1103/PhysRevLett.132.172301)
+
+- **Probing the equilibration of the QCD matter created in heavy-ion collisions with dileptons**\
+  X.-Y. Wu, **L. Du**, C. Gale, S. Jeon, *Phys. Rev. C* **110**, 054904 (2024) · [arXiv:2407.04156](https://arxiv.org/abs/2407.04156) · [DOI](https://doi.org/10.1103/PhysRevC.110.054904)
+
+- **Multimessenger study of baryon-charged QCD matter in heavy-ion collisions**\
+  **L. Du**, *Phys. Lett. B* **861**, 139270 (2025) · [arXiv:2408.08501](https://arxiv.org/abs/2408.08501) · [DOI](https://doi.org/10.1016/j.physletb.2025.139270)
+
+- **Electromagnetic Tomography of Radial Flow in the Quark-Gluon Plasma**\
+  **L. Du**, U. Heinz, *Phys. Rev. Lett.* **136**, 102301 (2026) · [arXiv:2505.20752](https://arxiv.org/abs/2505.20752) · [DOI](https://doi.org/10.1103/ptyq-cs9m)

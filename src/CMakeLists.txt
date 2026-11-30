@@ -14,14 +14,14 @@ set (SOURCES
     )
 
 add_library(${libname} SHARED ${SOURCES})
-target_link_libraries(${libname} ${HDF5_LIBRARIES} gsl gslcblas)
+target_link_libraries(${libname} ${HDF5_LIBRARIES} gsl gslcblas OpenMP::OpenMP_CXX)
 
 if (link_with_lib)
     add_executable(${exename} main.cpp)
-    target_link_libraries(${exename} ${libname} ${HDF5_LIBRARIES} gsl)
+    target_link_libraries(${exename} ${libname} ${HDF5_LIBRARIES} gsl OpenMP::OpenMP_CXX)
 else (link_with_lib)
     add_executable(${exename} main.cpp ${SOURCES})
-    target_link_libraries(${exename} ${libname} ${HDF5_LIBRARIES} gsl)
+    target_link_libraries(${exename} ${libname} ${HDF5_LIBRARIES} gsl OpenMP::OpenMP_CXX)
 endif (link_with_lib)
 
 install(TARGETS ${exename} ${libname}

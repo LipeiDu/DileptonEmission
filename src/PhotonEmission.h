@@ -26,37 +26,30 @@ class PhotonEmission {
 
     int CORES;
 
-    int neta;
     int nm;
     int np, nphi, nrapidity;
     int norder;
     double Dy;
 
-    double gridDx, gridDy, gridDtau;
-    double gridX0, gridY0;
     double ETAmax;
 
     double tau0, tau_max;
 
-    double T_dec, T_sw_high, T_sw_low;
+    double T_dec;
     double T_cuthigh, T_cutlow;
     double tau_cut_high, tau_cut_low;
-    int nTcut, n_tau_cut;
+    int nTcut = 0, n_tau_cut = 0;
 
     double T_test;
     double muB_test;
     double rhoB_eplusp_test;
     double inv_eplusp_test;
 
-    int hydro_flag;
     int differential_flag;
     int turn_off_transverse_flow;
     int turn_on_muB_;
-    int calHGIdFlag;
     int emission_rate_flag;
     int test_code_flag;
-
-    double **lambda;  // Lorentz boost
 
     double **dNd2pTd2M_eq;
     double **dNd2pTd2M_eqT;
